@@ -1,0 +1,5 @@
+venv/
+.DS_Store
+*.log
+debug_env.json
+state.txt
