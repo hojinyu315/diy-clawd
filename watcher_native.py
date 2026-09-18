@@ -16,6 +16,17 @@ from AppKit import (
     NSFloatingWindowLevel,
     NSMakeRect,
     NSEvent,
+    NSView,
+    NSBezierPath,
+    NSTrackingArea,
+    NSTrackingMouseEnteredAndExited,
+    NSTrackingActiveAlways,
+    NSTrackingInVisibleRect,
+    NSStatusBar,
+    NSSquareStatusItemLength,
+    NSMenu,
+    NSMenuItem,
+    NSCompositingOperationSourceOver,
 )
 from Foundation import NSObject, NSTimer
 
@@ -24,12 +35,26 @@ STATE_FILE = os.path.join(STATE_DIR, "state.txt")
 ASSETS_DIR = os.path.join(STATE_DIR, "assets_frames")
 
 STATES = ["idle", "thinking", "working", "done", "notify", "sleeping"]
+STATE_LABELS = {
+    "idle": "대기 중",
+    "thinking": "생각 중",
+    "working": "작업 중",
+    "done": "완료",
+    "notify": "확인 필요",
+    "sleeping": "자는 중",
+}
 AUTO_REVERT_SECONDS = {"done": 5}
+# 이 상태가 되면 숨겨둔 캐릭터도 자동으로 다시 나타남 (권한 요청 등 사용자가 응답해야 하는 경우)
+AUTO_SHOW_STATES = {"notify"}
 SLEEP_TIMEOUT_SECONDS = 180
 POLL_SECONDS = 0.3
 ANIM_TICK_SECONDS = 0.02
 CHAR_W = 90
 CHAR_H = 180
+MIN_BTN_SIZE = 18
+STATUS_ICON_SIZE = 18
+# 메뉴바 아이콘은 캐릭터 상단(머리+토퍼)만 잘라서 사용 — 전신을 18pt로 줄이면 알아볼 수 없음
+STATUS_ICON_CROP_RATIO = 0.55
 
 
 def load_frames(state: str):
@@ -50,6 +75,25 @@ def load_frames(state: str):
     return images, duration
 
 
+def make_status_icon(frame_img):
+    """캐릭터 프레임의 상단 부분만 잘라 메뉴바용 정사각 아이콘으로 만든다."""
+    crop_h = CHAR_H * STATUS_ICON_CROP_RATIO
+    from_rect = NSMakeRect(0, CHAR_H - crop_h, CHAR_W, crop_h)
+    dst_w = STATUS_ICON_SIZE * CHAR_W / crop_h
+    dst_rect = NSMakeRect((STATUS_ICON_SIZE - dst_w) / 2, 0, dst_w, STATUS_ICON_SIZE)
+
+    def draw(rect):
+        frame_img.drawInRect_fromRect_operation_fraction_(
+            dst_rect, from_rect, NSCompositingOperationSourceOver, 1.0
+        )
+        return True
+
+    # drawingHandler 방식은 표시되는 화면 배율(레티나)에 맞춰 그때그때 그려주므로 흐려지지 않음
+    return NSImage.imageWithSize_flipped_drawingHandler_(
+        (STATUS_ICON_SIZE, STATUS_ICON_SIZE), False, draw
+    )
+
+
 class DraggableImageView(NSImageView):
     def mouseDown_(self, event):
         self.initial_location = event.locationInWindow()
@@ -63,6 +107,54 @@ class DraggableImageView(NSImageView):
         self.window().setFrameOrigin_(new_origin)
 
 
+class MinimizeButton(NSView):
+    """캐릭터 위에 마우스를 올리면 나타나는 작은 '−' 버튼. 누르면 캐릭터 창을 숨긴다."""
+
+    def drawRect_(self, rect):
+        bounds = self.bounds()
+        NSColor.colorWithCalibratedWhite_alpha_(0.15, 0.75).setFill()
+        NSBezierPath.bezierPathWithOvalInRect_(bounds).fill()
+
+        NSColor.whiteColor().setStroke()
+        line = NSBezierPath.bezierPath()
+        line.setLineWidth_(2.0)
+        cy = bounds.size.height / 2
+        line.moveToPoint_((5, cy))
+        line.lineToPoint_((bounds.size.width - 5, cy))
+        line.stroke()
+
+    def mouseDown_(self, event):
+        # 여기서 이벤트를 소비해야 버튼 클릭이 캐릭터 드래그로 이어지지 않음
+        pass
+
+    def mouseUp_(self, event):
+        self.controller.hideCharacter_(None)
+
+
+class HoverContainerView(NSView):
+    """마우스 진입/이탈을 감지해 최소화 버튼을 보였다 숨겼다 하는 컨테이너."""
+
+    def updateTrackingAreas(self):
+        for area in list(self.trackingAreas()):
+            self.removeTrackingArea_(area)
+        area = NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(),
+            NSTrackingMouseEnteredAndExited
+            | NSTrackingActiveAlways
+            | NSTrackingInVisibleRect,
+            self,
+            None,
+        )
+        self.addTrackingArea_(area)
+        objc.super(HoverContainerView, self).updateTrackingAreas()
+
+    def mouseEntered_(self, event):
+        self.minimize_button.setHidden_(False)
+
+    def mouseExited_(self, event):
+        self.minimize_button.setHidden_(True)
+
+
 class AppController(NSObject):
     def init(self):
         self = objc.super(AppController, self).init()
@@ -70,11 +162,13 @@ class AppController(NSObject):
             return None
 
         self.frames_cache = {s: load_frames(s) for s in STATES}
+        self.status_icons = {s: make_status_icon(self.frames_cache[s][0][0]) for s in STATES}
         self.current_state = "idle"
         self.frame_idx = 0
         self.last_mtime = None
         self.last_activity_at = None
         self.state_changed_at = 0.0
+        self.is_hidden = False
 
         screen = NSScreen.mainScreen().frame()
         x = screen.size.width - CHAR_W - 40
@@ -92,14 +186,31 @@ class AppController(NSObject):
         self.window.setIgnoresMouseEvents_(False)
         self.window.setMovableByWindowBackground_(True)
 
+        container = HoverContainerView.alloc().initWithFrame_(
+            NSMakeRect(0, 0, CHAR_W, CHAR_H)
+        )
+
         self.image_view = DraggableImageView.alloc().initWithFrame_(
             NSMakeRect(0, 0, CHAR_W, CHAR_H)
         )
         # 이미지가 이미 최종 표시 크기로 만들어져 있어서, 런타임에 추가로 리사이즈하지 않음
         # (리사이즈 시 premultiplied alpha 처리가 안 되어 가장자리에 색 번짐이 생기는 문제 방지)
         self.image_view.setImageScaling_(NSImageScaleNone)
+        container.addSubview_(self.image_view)
 
-        self.window.setContentView_(self.image_view)
+        # 오른쪽 위 구석 — 머리 위 토퍼(중앙)와 겹치지 않는 자리
+        self.minimize_button = MinimizeButton.alloc().initWithFrame_(
+            NSMakeRect(CHAR_W - MIN_BTN_SIZE, CHAR_H - MIN_BTN_SIZE, MIN_BTN_SIZE, MIN_BTN_SIZE)
+        )
+        self.minimize_button.controller = self
+        self.minimize_button.setHidden_(True)
+        container.addSubview_(self.minimize_button)
+        container.minimize_button = self.minimize_button
+        container.updateTrackingAreas()
+
+        self.window.setContentView_(container)
+
+        self.setup_status_item()
         self.set_state("idle", force=True)
         self.window.orderFrontRegardless()
 
@@ -114,6 +225,56 @@ class AppController(NSObject):
         self.next_advance_at = 0.0
         return self
 
+    # ---- 메뉴바 아이콘 -------------------------------------------------
+
+    def setup_status_item(self):
+        # 캐릭터를 숨겨도 되돌릴 통로가 필요함 — Dock 아이콘이 없는 Accessory 앱이라 메뉴바가 그 역할
+        self.status_item = NSStatusBar.systemStatusBar().statusItemWithLength_(
+            NSSquareStatusItemLength
+        )
+        self.status_item.button().setImage_(self.status_icons["idle"])
+
+        menu = NSMenu.alloc().init()
+        self.state_menu_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            "", None, ""
+        )
+        self.state_menu_item.setEnabled_(False)
+        menu.addItem_(self.state_menu_item)
+        menu.addItem_(NSMenuItem.separatorItem())
+
+        self.toggle_menu_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            "", "toggleCharacter:", ""
+        )
+        self.toggle_menu_item.setTarget_(self)
+        menu.addItem_(self.toggle_menu_item)
+
+        self.status_item.setMenu_(menu)
+        self.refresh_menu()
+
+    def refresh_menu(self):
+        label = STATE_LABELS.get(self.current_state, self.current_state)
+        self.state_menu_item.setTitle_(f"상태: {label}")
+        self.toggle_menu_item.setTitle_("캐릭터 보이기" if self.is_hidden else "캐릭터 숨기기")
+
+    def hideCharacter_(self, sender):
+        self.window.orderOut_(None)
+        self.minimize_button.setHidden_(True)
+        self.is_hidden = True
+        self.refresh_menu()
+
+    def showCharacter_(self, sender):
+        self.window.orderFrontRegardless()
+        self.is_hidden = False
+        self.refresh_menu()
+
+    def toggleCharacter_(self, sender):
+        if self.is_hidden:
+            self.showCharacter_(sender)
+        else:
+            self.hideCharacter_(sender)
+
+    # ---- 상태 / 애니메이션 ---------------------------------------------
+
     def set_state(self, state, force=False):
         if state not in self.frames_cache:
             return
@@ -123,8 +284,14 @@ class AppController(NSObject):
             images, _ = self.frames_cache[self.current_state]
             self.image_view.setImage_(images[0])
             self.next_advance_at = 0.0
+            self.status_item.button().setImage_(self.status_icons[state])
+            if self.is_hidden and state in AUTO_SHOW_STATES:
+                self.showCharacter_(None)
+            self.refresh_menu()
 
     def tick_(self, timer):
+        if self.is_hidden:
+            return  # 안 보이는 창은 굳이 프레임을 갈아끼우지 않음
         now = timer.fireDate().timeIntervalSinceReferenceDate()
         if now < self.next_advance_at:
             return
