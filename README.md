@@ -59,6 +59,8 @@ diy-clawd/
 │                            # state.txt를 주기적으로 읽어 애니메이션 갱신
 ├── state.txt                 # hook.py가 쓰고 watcher_native.py가 읽는 상태 파일 (상태 이름 한 줄)
 ├── assets_frames/            # 상태별 애니메이션 프레임 (state명/000.png, 001.png, ...)
+├── character_src/            # 프레임을 만드는 원본 캐릭터 이미지
+├── tools/make_frames.py      # 원본 이미지 한 장 → 6가지 상태 애니메이션 생성
 └── venv/                     # Pillow, PyObjC가 설치된 전용 가상환경
 
 ~/Library/LaunchAgents/com.hojin.diyclawd.plist   # 로그인 자동 실행 + 자동 재시작 설정
@@ -73,9 +75,13 @@ diy-clawd/
 
 ## 캐릭터 에셋
 
-- 캐릭터는 Gemini로 직접 기획·생성 (보라색 유니폼, 닭다리 토퍼)
-- 8포즈 시트를 잘라 6가지 상태로 매칭 (idle/thinking/working/done/notify/sleeping)
-- 배경 제거는 Photoroom으로 처리한 투명 PNG를 사용
+- 지금 캐릭터는 파란 동글이 (분홍 귀, 큰 눈). 원본 이미지 한 장(`character_src/blue_blob.png`)에서 `tools/make_frames.py`로 6가지 상태 애니메이션을 전부 만든다
+  - 흰 배경을 가장자리부터 지워 투명하게 만들고, 눈 자리를 주변 피부색으로 메운 뒤 감은 눈(깜빡임/웃음/잠)과 아래를 보는 눈을 따로 그림
+  - idle: 살짝 둥실거리며 가끔 깜빡임 / thinking: 고개 갸웃 + "?" / working: 노트북 화면을 내려다보며 작업 (화면은 캐릭터 쪽, 우리는 뚜껑 뒷면을 봄) / done: 눈웃음 + 점프 + 반짝이 / notify: 흔들림 + 빨간 "!" / sleeping: 눈 감고 숨쉬기 + "z"
+  - 다시 만들기: `./venv/bin/pip install pillow` 후 `./venv/bin/python3 tools/make_frames.py character_src/blue_blob.png assets_frames` (특정 상태만: 끝에 `working,idle`처럼 추가)
+  - 눈 위치 좌표(`EYES`, `EYE_SHAPES`)는 이 원본 이미지 기준이라, 다른 이미지를 쓰면 그 값부터 맞춰야 함
+- 창 크기는 캐릭터가 동그래서 120×120pt(에셋은 2배인 240×240px), 메뉴바 아이콘은 프레임 전체를 축소해서 사용
+- 이전 캐릭터(Gemini로 만든 보라색 유니폼 + 닭다리 토퍼, Photoroom 배경 제거)는 git 기록의 첫 두 커밋에 남아 있음
 - 작은 크기에서도 선명하게 보이도록 premultiplied alpha 방식으로 리사이즈하고, Retina 디스플레이 대응을 위해 2배 해상도로 제작 후 논리적 크기만 절반으로 지정
 
 ## 설치 / 실행

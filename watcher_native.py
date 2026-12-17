@@ -49,12 +49,12 @@ AUTO_SHOW_STATES = {"notify"}
 SLEEP_TIMEOUT_SECONDS = 180
 POLL_SECONDS = 0.3
 ANIM_TICK_SECONDS = 0.02
-CHAR_W = 90
-CHAR_H = 180
+CHAR_W = 120
+CHAR_H = 120
 MIN_BTN_SIZE = 18
 STATUS_ICON_SIZE = 18
 # 메뉴바 아이콘은 캐릭터 상단(머리+토퍼)만 잘라서 사용 — 전신을 18pt로 줄이면 알아볼 수 없음
-STATUS_ICON_CROP_RATIO = 0.55
+STATUS_ICON_CROP_RATIO = 1.0
 
 
 def load_frames(state: str):

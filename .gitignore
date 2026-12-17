@@ -3,3 +3,4 @@ venv/
 *.log
 debug_env.json
 state.txt
+assets_frames_original/
